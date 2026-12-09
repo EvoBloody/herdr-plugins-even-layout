@@ -5,8 +5,19 @@ use herdr_even_layout::{client, pop};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const MODES: [&str; 5] = ["even", "horizontal", "vertical", "pop-left", "pop-right"];
-const USAGE: &str = "usage: herdr-even-layout even|horizontal|vertical|pop-left|pop-right \
+const MODES: [&str; 9] = [
+    "even",
+    "horizontal",
+    "vertical",
+    "pop-left",
+    "pop-right",
+    "move-left",
+    "move-right",
+    "move-up",
+    "move-down",
+];
+const USAGE: &str = "usage: herdr-even-layout \
+even|horizontal|vertical|pop-left|pop-right|move-left|move-right|move-up|move-down \
 [--tab TAB_ID] [--pane PANE_ID]";
 
 struct Options {
@@ -63,6 +74,10 @@ fn run() -> Result<()> {
         "even" | "horizontal" | "vertical" => pop::equalize(&mut api, &tab, &mode),
         "pop-right" => pop::pop_right(&mut api, &tab, options.pane.as_deref()),
         "pop-left" => pop::pop_left(&mut api, &tab, options.pane.as_deref()),
+        "move-left" => pop::move_left(&mut api, &tab, options.pane.as_deref()),
+        "move-right" => pop::move_right(&mut api, &tab, options.pane.as_deref()),
+        "move-up" => pop::move_up(&mut api, &tab, options.pane.as_deref()),
+        "move-down" => pop::move_down(&mut api, &tab, options.pane.as_deref()),
         _ => unreachable!("mode was validated against MODES"),
     }
 }

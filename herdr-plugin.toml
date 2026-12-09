@@ -42,3 +42,27 @@ id = "pop-left"
 title = "Pop focused pane out as a new left column"
 contexts = ["workspace"]
 command = ["./target/release/herdr-even-layout", "pop-left"]
+
+[[actions]]
+id = "move-left"
+title = "Move focused column one step left (swap with neighbor)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "move-left"]
+
+[[actions]]
+id = "move-right"
+title = "Move focused column one step right (swap with neighbor)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "move-right"]
+
+[[actions]]
+id = "move-up"
+title = "Move focused pane one step up inside its column (swap, wrapping)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "move-up"]
+
+[[actions]]
+id = "move-down"
+title = "Move focused pane one step down inside its column (swap, wrapping)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "move-down"]
