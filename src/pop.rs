@@ -241,7 +241,7 @@ pub fn pop_left(client: &mut Client, tab: &str, pane_id: Option<&str>) -> Result
         .collect();
 
     let mut relay: Option<String> = None;
-    if let Err(error) = pop_left_relay_others(client, &others, &mut relay) {
+    if let Err(error) = relay_others(client, &others, &mut relay) {
         match &relay {
             Some(relay_id) => bail!(
                 "pop-left failed midway; already-relayed panes are safe in relay tab {relay_id}, \
@@ -262,13 +262,9 @@ pub fn pop_left(client: &mut Client, tab: &str, pane_id: Option<&str>) -> Result
     Ok(())
 }
 
-/// Relay every pane except the popped one into a single temporary tab,
-/// recording the relay tab id (even on failure) for error reporting.
-fn pop_left_relay_others(
-    client: &mut Client,
-    others: &[String],
-    relay: &mut Option<String>,
-) -> Result<()> {
+/// Relay a list of panes into a single temporary tab, recording the relay
+/// tab id (even on failure) for error reporting.
+fn relay_others(client: &mut Client, others: &[String], relay: &mut Option<String>) -> Result<()> {
     let mut anchor_relay = String::new();
     for other in others {
         match &*relay {
@@ -311,18 +307,21 @@ fn insert_columns(
     Ok(())
 }
 
-/// Move the focused pane's column one step: swap it with the adjacent column.
-/// The whole column moves (panes stay with their columnmates); at the layout
-/// edge the action is a no-op.
+/// Pop the focused pane out of its column as a new standalone column, one
+/// step to the left or right (circular): the new column lands just past the
+/// pane's old spot — between the remaining column and its neighbour, swapping
+/// with the neighbour when the pane's column held only the pane itself. At
+/// the layout edge the new column wraps around to the far side. The layout
+/// is re-equalized afterwards.
 pub fn move_left(client: &mut Client, tab: &str, pane_id: Option<&str>) -> Result<()> {
-    move_one(client, tab, pane_id, true)
+    move_sideways(client, tab, pane_id, true)
 }
 
 pub fn move_right(client: &mut Client, tab: &str, pane_id: Option<&str>) -> Result<()> {
-    move_one(client, tab, pane_id, false)
+    move_sideways(client, tab, pane_id, false)
 }
 
-fn move_one(client: &mut Client, tab: &str, pane_id: Option<&str>, left: bool) -> Result<()> {
+fn move_sideways(client: &mut Client, tab: &str, pane_id: Option<&str>, left: bool) -> Result<()> {
     let exported = export(client, tab)?;
     zoom_guard(&exported)?;
     let pane = focused_or_given(&exported, pane_id)?;
@@ -344,77 +343,85 @@ fn move_one(client: &mut Client, tab: &str, pane_id: Option<&str>, left: bool) -
         eprintln!("even-layout: move-{direction}: single-column layout in {tab}");
         return Ok(());
     }
-    // 首尾相连：边缘时与最远端列交换（环形）。
-    let neighbor = if left {
-        (index + total - 1) % total
-    } else {
-        (index + 1) % total
-    };
-    let mut order = sequences.clone();
-    order.swap(index, neighbor);
-    // 环形交换触及两端（首列与末列），需要整表重建；相邻交换只重建后缀。
-    let wraps = (left && index == 0) || (!left && index == total - 1);
-    let suffix_start = if wraps { 0 } else { index.min(neighbor) };
-    let kept = if suffix_start == 0 {
-        // tab 不能为空：新首列的顶部窗格留在原地作为锚点。
-        Some(order[0][0].clone())
-    } else {
-        None
-    };
-    // 锚点必须在链尾且是单窗格。前缀最后一列是多窗格列时，列底窗格不在
-    // 链尾——直接插入会嵌套进列内部。先把该列顶部以下的窗格中转出去，
-    // 后缀重建完成后再恢复，列内顺序保持不变。
-    let prefix_extras: Vec<String> = match &kept {
-        Some(_) => Vec::new(),
-        None => sequences[suffix_start - 1][1..].to_vec(),
-    };
-    let anchor = match &kept {
-        Some(kept) => kept.clone(),
-        None => sequences[suffix_start - 1][0].clone(),
-    };
-    let mut relayed: Vec<String> = prefix_extras.clone();
-    relayed.extend(
-        order
-            .iter()
-            .skip(suffix_start)
-            .flatten()
-            .filter(|candidate| Some(candidate.as_str()) != kept.as_deref())
-            .cloned(),
-    );
 
-    let mut relay: Option<String> = None;
-    if let Err(error) = move_one_relay(client, &relayed, &mut relay) {
-        match &relay {
-            Some(relay_id) => bail!(
-                "move-{direction} failed midway; already-relayed panes are safe in \
-                 relay tab {relay_id}, the rest are untouched: {error:#}"
-            ),
-            None => bail!(
-                "move-{direction} failed midway; no pane left its original position: {error:#}"
-            ),
-        }
+    // 剥离聚焦窗格：列内去掉该窗格；仅含它时整列消失。
+    let was_solo = sequences[index].len() == 1;
+    let mut stripped: Vec<Vec<String>> = sequences.clone();
+    stripped[index].retain(|candidate| candidate != &pane);
+    if was_solo {
+        stripped.remove(index);
     }
-    let outcome = insert_columns(client, tab, &anchor, &order[suffix_start..]).and_then(|()| {
-        // 恢复前缀最后一列：自顶向下堆回，列内顺序与原布局一致。
-        let mut top = anchor.clone();
-        for extra in &prefix_extras {
-            move_back(client, extra, tab, &top, "down")?;
-            top = extra.clone();
+
+    // 目标插入位置（stripped 坐标）。pane.move 只能把窗格放到锚点右侧，
+    // 因此"插到最前"无法直达——此时整表经中转重建（聚焦窗格留作锚点）。
+    // - move-right 非边缘：紧贴原列剩余右侧（多窗格列）或右邻之后（单窗格
+    //   列，即与右邻交换），统一为 stripped 的 index+1。
+    // - move-left 多窗格列：插到左邻之后、原列剩余之前（stripped 的 index）；
+    //   单窗格列：与左邻交换（stripped 的 index-1）。
+    // - 边缘首尾相连：wrap 到最远端外侧。
+    let (insert_pos, rebuild) = if !left {
+        if index == total - 1 {
+            (0, true)
+        } else {
+            (index + 1, false)
         }
-        Ok(())
-    });
-    if let Err(error) = outcome {
-        bail!(
-            "move-{direction} failed midway; relayed panes are safe and can be recovered: {error:#}"
-        );
+    } else if index == 0 {
+        (stripped.len(), false)
+    } else if was_solo {
+        let pos = index - 1;
+        (pos, pos == 0)
+    } else {
+        (index, false)
+    };
+
+    if rebuild {
+        let relayed: Vec<String> = stripped.iter().flatten().cloned().collect();
+        let mut relay: Option<String> = None;
+        if let Err(error) = relay_others(client, &relayed, &mut relay) {
+            match &relay {
+                Some(relay_id) => bail!(
+                    "move-{direction} failed midway; already-relayed panes are safe in \
+                     relay tab {relay_id}, the rest are untouched: {error:#}"
+                ),
+                None => bail!(
+                    "move-{direction} failed midway; no pane left its original position: {error:#}"
+                ),
+            }
+        }
+        if let Err(error) = insert_columns(client, tab, &pane, &stripped) {
+            bail!(
+                "move-{direction} failed midway; relayed panes are safe and can be recovered: {error:#}"
+            );
+        }
+    } else {
+        // 锚点 = 插入位置前一列的链尾；新列紧贴其右侧。
+        let anchor = stripped[insert_pos - 1]
+            .last()
+            .context("target position has no anchor column")?
+            .clone();
+        let relay = match relay_out(client, &pane) {
+            Ok(relay) => relay,
+            Err(error) => {
+                bail!("move-{direction} failed; no pane left its original position: {error:#}")
+            }
+        };
+        if let Err(error) = move_back(client, &pane, tab, &anchor, "right") {
+            bail!(
+                "move-{direction} failed after relaying {pane}; it is safe in relay tab {relay}: {error:#}"
+            );
+        }
     }
     // Best effort: keep the user's cursor on the pane they were moving.
     let _ = client.call("pane.focus", json!({"pane_id": pane}));
     let adjusted = equalize_after_pop(client, tab)?;
-    let wrap_note = if wraps { " (wrapping)" } else { "" };
+    let wrap_note = if (left && index == 0) || (!left && index == total - 1) {
+        " (wrapping)"
+    } else {
+        ""
+    };
     println!(
-        "even-layout: move-{direction}: the column of {pane} swapped with its \
-         {direction} neighbor{wrap_note} in {tab}; even: {adjusted}"
+        "even-layout: move-{direction}: {pane} popped out as a standalone column \
+         one step to the {direction}{wrap_note} in {tab}; even: {adjusted}"
     );
     Ok(())
 }
@@ -469,22 +476,6 @@ fn move_in_column(client: &mut Client, tab: &str, pane_id: Option<&str>, up: boo
     println!(
         "even-layout: move-{direction}: {pane} swapped places with {neighbor} in its column in {tab}"
     );
-    Ok(())
-}
-
-fn move_one_relay(
-    client: &mut Client,
-    relayed: &[String],
-    relay: &mut Option<String>,
-) -> Result<()> {
-    let mut anchor_relay = String::new();
-    for pane in relayed {
-        match &*relay {
-            None => *relay = Some(relay_out(client, pane)?),
-            Some(relay_id) => move_into_relay(client, pane, relay_id, &anchor_relay)?,
-        }
-        anchor_relay = pane.clone();
-    }
     Ok(())
 }
 
