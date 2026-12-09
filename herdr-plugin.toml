@@ -1,0 +1,44 @@
+id = "evo.even-layout"
+name = "Even Layout"
+version = "0.2.0"
+min_herdr_version = "0.9.5"
+description = "Column-model equalization and pane pop-out actions"
+platforms = ["macos", "linux"]
+
+[[build]]
+command = ["cargo", "build", "--release", "--locked"]
+
+# Intermediate build artifacts outweigh the executable by two orders of
+# magnitude; keep the binary, drop the rest so each installation stays small.
+[[build]]
+command = ["sh", "-c", "find target/release -mindepth 1 -maxdepth 1 ! -name herdr-even-layout -exec rm -rf {} + 2>/dev/null || true"]
+
+[[actions]]
+id = "even"
+title = "Even (equal column widths and in-column heights)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "even"]
+
+[[actions]]
+id = "even-horizontal"
+title = "Even horizontal (equal column widths)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "horizontal"]
+
+[[actions]]
+id = "even-vertical"
+title = "Even vertical (equal heights inside columns)"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "vertical"]
+
+[[actions]]
+id = "pop-right"
+title = "Pop focused pane out as a new right column"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "pop-right"]
+
+[[actions]]
+id = "pop-left"
+title = "Pop focused pane out as a new left column"
+contexts = ["workspace"]
+command = ["./target/release/herdr-even-layout", "pop-left"]
